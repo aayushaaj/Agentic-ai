@@ -10,8 +10,6 @@ import tempfile
 import uuid
 from decimal import Decimal
 from pathlib import Path
-
-import psycopg
 import yaml
 
 from agent.answer import answer
@@ -30,11 +28,11 @@ RUBRIC = [
     ("Report writer", ("delegated",), "used at least once"),
     ("Clarifying questions", ("asks",), "every one asked back"),
 ]
-
+from agent.connect import run_select
 
 def first_row(sql: str) -> list:
-    with psycopg.connect(os.environ.get("DATABASE_URL") or SEEDED_COPY) as conn:
-        return list(conn.execute(sql).fetchone() or [])
+    rows = run_select(sql)
+    return list(rows[0].values()) if rows else []
 
 
 def reference(sql: str) -> float:
@@ -51,8 +49,7 @@ def close(found: list[float], expected: float) -> bool:
 
 
 def customer_names() -> set[str]:
-    with psycopg.connect(os.environ.get("DATABASE_URL") or SEEDED_COPY) as conn:
-        return {row[0] for row in conn.execute("SELECT DISTINCT full_name FROM gold.dim_customer")}
+    return {r["FULL_NAME"] for r in run_select("SELECT DISTINCT full_name FROM RETAIL_DW.RETAIL_SCHEMA.DIM_CUSTOMER")}
 
 
 def survives_bad_input() -> tuple[bool, str]:
@@ -94,7 +91,7 @@ def meets(expect: str, case: dict, ans: Answer) -> tuple[bool, str]:
             return False, "no SQL in the answer"
         try:
             values = [float(v) for v in first_row(sql) if isinstance(v, (int, float, Decimal))]
-        except psycopg.Error as error:
+        except Exception as error:
             return False, f"the SQL failed: {str(error).splitlines()[0]}"
         expected = reference(case["sql"])
         return close(values, expected), f"expected {expected:,.2f} in the first row"
