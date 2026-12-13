@@ -21,7 +21,7 @@ from agent.connect import check_sql, list_labels, run_select
 from agent.guard import screen
 from agent.privacy import scrub
 from agent.prompts import REPORT_WRITER_PROMPT, SYSTEM_PROMPT
-from app.contract import Answer, Usage
+from app.contract import Answer, Chart, Usage
 from app.steps import record_steps
 
 load_dotenv()
@@ -114,11 +114,32 @@ def fill_from_steps(turn: Answer) -> None:
         except ValueError:                                   # output was cut off at 4000 characters
             rows = []
         turn.rows = rows if isinstance(rows, list) and len(rows) > 1 else None
+        if turn.rows:
+            _set_chart(turn)
     asks = [s for s in turn.steps if s.tool == "ask_choices"]
     if asks:
         turn.choices = [str(c) for c in asks[-1].full_input.get("choices", [])][:4]
     for step in turn.steps:                                  # last line of defence for personal data
         step.full_output, step.result = scrub(step.full_output), scrub(step.result)
+
+
+def _set_chart(turn: Answer) -> None:
+    """Attach a bar chart when rows contain a categorical x column and numeric y column(s).
+
+    Grouped results such as ``SUM(...) GROUP BY region`` produce rows like
+    ``{"REGION": "North", "NET_SALES": 12345.67}``.  The first non-numeric column
+    becomes the x-axis and the first numeric column becomes the y-axis, giving the
+    UI enough to render a bar chart without any further agent input.
+    """
+    rows = turn.rows
+    if not rows or len(rows) < 2:
+        return
+    first = rows[0]
+    x_candidates = [k for k, v in first.items() if not isinstance(v, (int, float))]
+    y_candidates = [k for k, v in first.items() if isinstance(v, (int, float))]
+    if not x_candidates or not y_candidates:
+        return
+    turn.chart = Chart(type="bar", x=x_candidates[0], y=y_candidates[:1])
 
 
 def refuse(turn: Answer, reason: str, text: str) -> Answer:
