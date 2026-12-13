@@ -1,7 +1,9 @@
 """Answer one question from the chat. Every turn goes through run_agent, so no guard can be skipped."""
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
+from decimal import Decimal
 
 from claude_agent_sdk import (
     AgentDefinition,
@@ -27,6 +29,12 @@ from app.steps import record_steps
 load_dotenv()
 
 MODEL = "claude-sonnet-5-5"
+GROUPING_COL = re.compile(r"(year|quarter|month|week|day|date|_id|_key)$", re.I)
+
+
+def _json_default(value: object) -> object:
+    """Snowflake NUMBER columns arrive as Decimal; keep them numbers so charts and tables see numbers."""
+    return float(value) if isinstance(value, Decimal) else str(value)
 
 
 def _text(text: str, is_error: bool = False) -> dict:
@@ -38,7 +46,7 @@ def _text(text: str, is_error: bool = False) -> dict:
 async def run_query(args):
     try:
         rows = await asyncio.to_thread(run_select, args["sql"])
-        return _text(json.dumps(rows, default=str))
+        return _text(json.dumps(rows, default=_json_default))
     except Exception as error:
         return _text(f"Query failed: {error}", is_error=True)
 
@@ -135,11 +143,16 @@ def _set_chart(turn: Answer) -> None:
     if not rows or len(rows) < 2:
         return
     first = rows[0]
-    x_candidates = [k for k, v in first.items() if not isinstance(v, (int, float))]
-    y_candidates = [k for k, v in first.items() if isinstance(v, (int, float))]
-    if not x_candidates or not y_candidates:
+    is_num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    text_cols = [k for k, v in first.items() if not is_num(v)]
+    # Numeric columns that group rather than measure, e.g. YEAR, MONTH, ISO_WEEK, ITEM_KEY.
+    grouping = [k for k, v in first.items() if is_num(v) and GROUPING_COL.search(k)]
+    # All-numeric rows such as YEAR, MONTH, NET_SALES: the finest period is the x-axis.
+    x = text_cols[0] if text_cols else (grouping[-1] if grouping else next(iter(first)))
+    y_candidates = [k for k, v in first.items() if is_num(v) and k != x and k not in grouping]
+    if not y_candidates:
         return
-    turn.chart = Chart(type="bar", x=x_candidates[0], y=y_candidates[:1])
+    turn.chart = Chart(type="bar", x=x, y=y_candidates[:1])
 
 
 def refuse(turn: Answer, reason: str, text: str) -> Answer:
