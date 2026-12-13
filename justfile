@@ -13,6 +13,9 @@ start:
 stop:
     docker compose down
 
+restart:
+    docker compose restart app
+
 # Score a day's check questions, with the app running: `just check 3`, or `just check all`
 check day="1":
     docker compose exec app python -m checks.run --day {{day}}

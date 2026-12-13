@@ -32,7 +32,30 @@ just install             # optional: a local environment, so your editor knows t
 - `checks/` holds each day's check questions and the checker behind `just check`.
 - `playground/` is a small file with bugs, for day 1. `git checkout playground/` puts it back.
 
+## How the agent works (this repo)
+
+Every chat turn goes through `run_agent` in `agent/answer.py`:
+
+1. **Chat ownership** (`agent/sessions.py`): a chat belongs to the user who opened it. Its SDK
+   session id is kept in `.sessions.json`, so follow-ups resume after a reload, and another user's
+   question in that chat is refused.
+2. **Input guard** (`agent/guard.py`): rule-breaking, data-changing, role-play, system-prompt and
+   contact-detail requests are refused before Claude runs.
+3. **Agent** with tools `run_query`, `list_labels`, `ask_choices` and a foreground
+   `report-writer` subagent. A `PreToolUse` hook runs the same SQL check (`agent/connect.py:
+   check_sql`) on every query, the subagent's included: one SELECT, nothing that writes, no
+   personal columns.
+4. **Personal data** (`agent/privacy.py`): result rows lose `full_name`/`email`/`phone`, and text and
+   step output are scrubbed of emails, phone numbers and customer names.
+
+`tests/` holds offline tests for the guards: `docker compose exec app python -m pytest -q tests`.
+
 ## Your own Gold layer
+
+This copy runs on Snowflake (`RETAIL_DW.RETAIL_SCHEMA`, DDL in `init_gold.sql`). Set the
+`SNOWFLAKE_*` variables in `.env` (see `.env.example`) for a read-only role, then `just restart`.
+The original Postgres notes follow.
+
 
 From day 3 the agent queries the Gold layer you built in Module 2. Set `APP_DATABASE_URL` in `.env`
 to a read-only role on it, using `host.docker.internal` for a database on your machine, then
