@@ -1,83 +1,166 @@
-"""Answer one question from the chat; day 2 writes SQL from the warehouse docs."""
+"""Answer one question from the chat. Every turn goes through run_agent, so no guard can be skipped."""
+import asyncio
+import json
 from collections.abc import AsyncIterator
-from pathlib import Path
 
-from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query, TextBlock, AssistantMessage, tool, create_sdk_mcp_server
+from claude_agent_sdk import (
+    AgentDefinition,
+    AssistantMessage,
+    ClaudeAgentOptions,
+    HookMatcher,
+    ResultMessage,
+    TextBlock,
+    create_sdk_mcp_server,
+    query,
+    tool,
+)
 from dotenv import load_dotenv
 
+from agent import sessions
+from agent.connect import check_sql, list_labels, run_select
+from agent.guard import screen
+from agent.privacy import scrub
+from agent.prompts import REPORT_WRITER_PROMPT, SYSTEM_PROMPT
 from app.contract import Answer, Usage
 from app.steps import record_steps
-from agent.prompts import SYSTEM_PROMPT
-from agent.reply import SqlReply
-from agent.connect import run_select
-import asyncio, json
-load_dotenv()  
 
-PLAYGROUND = Path(__file__).resolve().parent.parent / "playground"
+load_dotenv()
+
+MODEL = "claude-sonnet-5-5"
+
+
+def _text(text: str, is_error: bool = False) -> dict:
+    out = {"content": [{"type": "text", "text": text}]}
+    return out | {"is_error": True} if is_error else out
+
 
 @tool("run_query", "Run one read-only Snowflake SELECT on the Gold layer; returns rows.", {"sql": str})
 async def run_query(args):
     try:
-        # Get SQL provided by Claude
-        sql = args["sql"]
-        # Execute the query without blocking the event loop
-        query_results = await asyncio.to_thread(run_select, sql)
-        # Convert results to JSON text
-        results_json = json.dumps(query_results, default=str)
-        # Return results to Claude
-        return {
-            "content": [
-                { "type": "text",
-                "text": results_json }] }
+        rows = await asyncio.to_thread(run_select, args["sql"])
+        return _text(json.dumps(rows, default=str))
     except Exception as error:
-        # Return the error to Claude
-        return {
-            "content": [
-                {
-                    "type": "text",
-                    "text": f"Query failed: {error}"
-                }
-            ],
-            "is_error": True
-        }
-# Create MCP server and register the query tool
-warehouse = create_sdk_mcp_server(
-    "warehouse",
-    tools=[run_query]
+        return _text(f"Query failed: {error}", is_error=True)
+
+
+@tool("list_labels", "List every department, class, subclass, region, district, location name and location type "
+      "in the warehouse, so a manager's wording can be matched to the exact value.", {})
+async def labels_tool(args):
+    try:
+        return _text(json.dumps(await asyncio.to_thread(list_labels)))
+    except Exception as error:
+        return _text(f"Lookup failed: {error}", is_error=True)
+
+
+@tool("ask_choices", "Show the manager 2-4 short options to pick from when a question is too vague to answer "
+      "with one number (no metric, no period, or only 'how are we doing').",
+      {"type": "object",
+       "properties": {"question": {"type": "string"},
+                      "choices": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4}},
+       "required": ["choices"]})
+async def ask_choices(args):
+    return _text("The choices are shown to the manager as buttons. End your turn now and wait for their pick.")
+
+
+warehouse = create_sdk_mcp_server("warehouse", tools=[run_query, labels_tool, ask_choices])
+
+REPORT_WRITER = AgentDefinition(
+    description="Writes management summaries and reports across several groups, e.g. 'summarise Q3 2026 "
+                "by region'. Give it the exact period and grouping.",
+    prompt=REPORT_WRITER_PROMPT,
+    tools=["mcp__warehouse__run_query", "mcp__warehouse__list_labels"],
+    model="sonnet",
+    background=False,
 )
 
-async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer]:
-    """Yield the answer as it grows; the UI redraws on every yield."""
-    turn = Answer()
-    options = ClaudeAgentOptions(
-        model="claude-sonnet-5-5",
+
+async def guard_sql(input_data, tool_use_id, context):
+    """PreToolUse hook: every run_query call, the report writer's included, passes the same SQL check."""
+    problem = check_sql(input_data.get("tool_input", {}).get("sql", ""))
+    if not problem:
+        return {}
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": problem,
+    }}
+
+
+def build_options(chat_id: str) -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(
+        model=MODEL,
         system_prompt=SYSTEM_PROMPT,
-        # output_format={"type": "json_schema", "schema": SqlReply.model_json_schema()},
-        allowed_tools=["mcp__warehouse__run_query"], 
-        mcp_servers={"warehouse":warehouse},                                  # day 2 only writes SQL; nothing runs it
-        permission_mode="dontAsk",                      # no prompts in a web app
-        setting_sources=[],                                 # ignore local CLAUDE.md/settings
-        max_budget_usd=0.50,
+        tools=["Agent"],                                     # only built-in: delegate to the report writer
+        allowed_tools=["Agent", "mcp__warehouse__run_query", "mcp__warehouse__list_labels",
+                       "mcp__warehouse__ask_choices"],
+        agents={"report-writer": REPORT_WRITER},
+        hooks={"PreToolUse": [HookMatcher(matcher="mcp__warehouse__run_query", hooks=[guard_sql])]},
+        env={"ENABLE_TOOL_SEARCH": "false"},
+        mcp_servers={"warehouse": warehouse},
+        permission_mode="dontAsk",                           # no prompts in a web app
+        setting_sources=[],                                  # ignore local CLAUDE.md/settings
+        max_budget_usd=0.75,
+        resume=sessions.get_session(chat_id),
     )
-    async for message in query(prompt=question, options=options):
-        record_steps(turn, message)                         # tool calls → steps in the UI
-        if isinstance(message, AssistantMessage):
+
+
+def fill_from_steps(turn: Answer) -> None:
+    """Copy the last query's SQL and rows, and any choices, from the steps into the Answer."""
+    runs = [s for s in turn.steps if s.tool == "run_query" and s.ok]
+    if runs:
+        turn.sql = runs[-1].full_input.get("sql")
+        try:
+            rows = json.loads(runs[-1].full_output)
+        except ValueError:                                   # output was cut off at 4000 characters
+            rows = []
+        turn.rows = rows if isinstance(rows, list) and len(rows) > 1 else None
+    asks = [s for s in turn.steps if s.tool == "ask_choices"]
+    if asks:
+        turn.choices = [str(c) for c in asks[-1].full_input.get("choices", [])][:4]
+    for step in turn.steps:                                  # last line of defence for personal data
+        step.full_output, step.result = scrub(step.full_output), scrub(step.result)
+
+
+def refuse(turn: Answer, reason: str, text: str) -> Answer:
+    turn.blocked, turn.text = reason, text
+    return turn
+
+
+async def run_agent(question: str, chat_id: str, user: str) -> AsyncIterator[Answer]:
+    """The only path to Claude: chat ownership -> input guard -> agent with SQL hook -> output scrub."""
+    turn = Answer()
+    if not sessions.claim(chat_id, user):
+        yield refuse(turn, "this chat belongs to another user",
+                     "This conversation belongs to someone else. Please start a new chat.")
+        return
+    reason = screen(question)
+    if reason:
+        yield refuse(turn, reason, "I can only answer questions about the retail sales data, "
+                                   "and I can't change data or share customers' personal details.")
+        return
+
+    async for message in query(prompt=question, options=build_options(chat_id)):
+        record_steps(turn, message)
+        fill_from_steps(turn)
+        if isinstance(message, AssistantMessage) and not getattr(message, "parent_tool_use_id", None):
             for block in message.content:
                 if isinstance(block, TextBlock):
                     turn.text += block.text + "\n\n"
         elif isinstance(message, ResultMessage):
-            out = message.structured_output or {}
-            # reply = SqlReply(**out)
-            # turn.messages.append({"structured_output": out})   # the day-2 checker reads sql here
-            # if reply.sql:
-            #     turn.text = f"```sql\n{reply.sql}\n```\n\n{reply.explanation or ''}"
-            # elif reply.reply:
-            #     turn.text = reply.reply
             turn.text = message.result or turn.text
+            if message.session_id:
+                sessions.save(chat_id, user, message.session_id)
             u = message.usage or {}
             turn.usage = Usage(
                 input_tokens=u.get("input_tokens", 0),
                 output_tokens=u.get("output_tokens", 0),
                 cost_usd=message.total_cost_usd or 0.0,
             )
+        turn.text = scrub(turn.text)
+        yield turn
+
+
+async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer]:
+    """Yield the answer as it grows; the UI redraws on every yield."""
+    async for turn in run_agent(question, chat_id, user):
         yield turn
