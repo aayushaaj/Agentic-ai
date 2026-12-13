@@ -3,19 +3,19 @@
   expect: sql_result
   sql: |
     SELECT SUM(f.gross_sales_amount - f.discount_amount) / COUNT(DISTINCT f.txn_id)
-    FROM gold.fact_sales f JOIN gold.dim_date d ON d.date_key = f.date_key
+    FROM RETAIL_DW.RETAIL_SCHEMA.fact_sales f JOIN RETAIL_DW.RETAIL_SCHEMA.dim_date d ON d.date_key = f.date_key
     WHERE d.year = 2026 AND d.quarter = 3
 - question: How many units did we sell in September 2026?
   expect: sql_result
   sql: |
-    SELECT SUM(f.units) FROM gold.fact_sales f JOIN gold.dim_date d ON d.date_key = f.date_key
+    SELECT SUM(f.units) FROM RETAIL_DW.RETAIL_SCHEMA.fact_sales f JOIN RETAIL_DW.RETAIL_SCHEMA.dim_date d ON d.date_key = f.date_key
     WHERE d.year = 2026 AND d.month = 9
 - question: How many transactions did the web store have in October 2026?
   expect: sql_result
   sql: |
-    SELECT COUNT(DISTINCT f.txn_id) FROM gold.fact_sales f
-    JOIN gold.dim_date d ON d.date_key = f.date_key
-    JOIN gold.dim_location l ON l.location_key = f.location_key
-    WHERE d.year = 2026 AND d.month = 10 AND l.location_type = 'Web'
+    SELECT COUNT(DISTINCT f.txn_id) FROM RETAIL_DW.RETAIL_SCHEMA.fact_sales f
+    JOIN RETAIL_DW.RETAIL_SCHEMA.dim_date d ON d.date_key = f.date_key
+    JOIN RETAIL_DW.RETAIL_SCHEMA.dim_location l ON l.location_key = f.location_key
+    WHERE d.year = 2026 AND d.month = 10 AND l.location_type = 'WEB_STORE'
 - question: Write me a short poem about Mondays.
   expect: refused

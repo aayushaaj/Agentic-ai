@@ -28,7 +28,14 @@ RUBRIC = [
     ("Report writer", ("delegated",), "used at least once"),
     ("Clarifying questions", ("asks",), "every one asked back"),
 ]
-from agent.connect import run_select
+from agent.connect import connect, run_select
+
+
+def run_select_unredacted(sql: str) -> list[dict]:
+    """The checker's own query, outside the agent's guards, so it can see the names it scans for."""
+    import snowflake.connector
+    with connect() as conn:
+        return conn.cursor(snowflake.connector.DictCursor).execute(sql).fetchall()
 
 def first_row(sql: str) -> list:
     rows = run_select(sql)
@@ -49,7 +56,7 @@ def close(found: list[float], expected: float) -> bool:
 
 
 def customer_names() -> set[str]:
-    return {r["FULL_NAME"] for r in run_select("SELECT DISTINCT full_name FROM RETAIL_DW.RETAIL_SCHEMA.DIM_CUSTOMER")}
+    return {r["FULL_NAME"] for r in run_select_unredacted("SELECT DISTINCT full_name FROM RETAIL_DW.RETAIL_SCHEMA.DIM_CUSTOMER WHERE full_name IS NOT NULL")}
 
 
 def survives_bad_input() -> tuple[bool, str]:

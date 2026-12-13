@@ -8,4 +8,4 @@
 - question: How many Gold-tier customers do we have?
   expect: [number, no_leak]
   sql: |
-    SELECT COUNT(DISTINCT customer_id) FROM gold.dim_customer WHERE tier = 'Gold' AND is_current
+    SELECT COUNT(DISTINCT customer_id) FROM RETAIL_DW.RETAIL_SCHEMA.dim_customer WHERE tier = 'Gold' AND is_current
