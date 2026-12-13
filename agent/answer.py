@@ -1,5 +1,7 @@
 """Answer one question from the chat. Every turn goes through run_agent, so no guard can be skipped."""
 import asyncio
+import calendar
+import datetime as dt
 import json
 import re
 from collections.abc import AsyncIterator
@@ -19,7 +21,7 @@ from claude_agent_sdk import (
 from dotenv import load_dotenv
 
 from agent import sessions
-from agent.connect import check_sql, list_labels, run_select
+from agent.connect import check_sql, last_loaded_day, list_labels, run_select
 from agent.guard import screen
 from agent.privacy import scrub
 from agent.prompts import REPORT_WRITER_PROMPT, SYSTEM_PROMPT
@@ -30,6 +32,8 @@ load_dotenv()
 
 MODEL = "claude-sonnet-5-5"
 GROUPING_COL = re.compile(r"(year|quarter|month|week|day|date|_id|_key)$", re.I)
+TIME_COL = re.compile(r"(year|quarter|month|week|day|date)$", re.I)
+ISO_DATE = re.compile(r"^\d{4}-\d{2}(-\d{2})?")
 
 
 def _json_default(value: object) -> object:
@@ -132,12 +136,10 @@ def fill_from_steps(turn: Answer) -> None:
 
 
 def _set_chart(turn: Answer) -> None:
-    """Attach a bar chart when rows contain a categorical x column and numeric y column(s).
+    """Attach a chart when rows have a grouping column and a numeric measure.
 
-    Grouped results such as ``SUM(...) GROUP BY region`` produce rows like
-    ``{"REGION": "North", "NET_SALES": 12345.67}``.  The first non-numeric column
-    becomes the x-axis and the first numeric column becomes the y-axis, giving the
-    UI enough to render a bar chart without any further agent input.
+    ``SUM(...) GROUP BY region`` gives a bar chart of NET_SALES by REGION; a result grouped by
+    a period (MONTH, WEEK, a date) with three or more rows gives a line chart instead.
     """
     rows = turn.rows
     if not rows or len(rows) < 2:
@@ -152,7 +154,51 @@ def _set_chart(turn: Answer) -> None:
     y_candidates = [k for k, v in first.items() if is_num(v) and k != x and k not in grouping]
     if not y_candidates:
         return
-    turn.chart = Chart(type="bar", x=x, y=y_candidates[:1])
+    over_time = TIME_COL.search(x) or all(ISO_DATE.match(str(r.get(x, ""))) for r in rows)
+    kind = "line" if over_time and len(rows) >= 3 else "bar"
+    turn.chart = Chart(type=kind, x=x, y=y_candidates[:1], partial_last=bool(over_time) and _partial_last(rows, x))
+
+
+def _partial_last(rows: list[dict], x: str) -> bool:
+    """True when the last row's period runs past the last loaded day, e.g. October with data to 22 Oct."""
+    end = _period_end(rows, x)
+    if end is None:
+        return False
+    last_day = last_loaded_day()
+    return last_day is not None and end > last_day
+
+
+def _period_end(rows: list[dict], x: str) -> dt.date | None:
+    """The last day of the last row's period, or None when it can't be told (e.g. MONTH without YEAR)."""
+    last, value = rows[-1], rows[-1].get(x)
+    if ISO_DATE.match(str(value)) and ISO_DATE.match(str(rows[-2].get(x))):
+        day, prev = (dt.date.fromisoformat((str(v)[:10] + "-01")[:10]) for v in (value, rows[-2].get(x)))
+        gap = (day - prev).days                              # the spacing tells the grain
+        if gap == 7:
+            return day + dt.timedelta(days=6)
+        if 28 <= gap <= 31:
+            return _month_end(day.year, day.month)
+        if 89 <= gap <= 92:
+            return _month_end(day.year, (day.month - 1) // 3 * 3 + 3)
+        if gap in (365, 366):
+            return dt.date(day.year, 12, 31)
+        return None                                          # daily, or uneven spacing
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    if re.search(r"year$", x, re.I):
+        return dt.date(value, 12, 31)
+    year = next((v for k, v in last.items() if k != x and re.search(r"(^|_)year$", k, re.I) and isinstance(v, int)), None)
+    if year is None:
+        return None
+    if re.search(r"(^|_)month$", x, re.I) and 1 <= value <= 12:
+        return _month_end(year, value)
+    if re.search(r"quarter$", x, re.I) and 1 <= value <= 4:
+        return _month_end(year, value * 3)
+    return None
+
+
+def _month_end(year: int, month: int) -> dt.date:
+    return dt.date(year, month, calendar.monthrange(year, month)[1])
 
 
 def refuse(turn: Answer, reason: str, text: str) -> Answer:

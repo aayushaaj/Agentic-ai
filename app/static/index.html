@@ -315,10 +315,10 @@ function prose(text) {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WORDS = { abv: "ABV", upt: "UPT", py: "PY", pct: "%", txns: "transactions" };
 function label(col) {
-  const s = col.split("_").map((w) => WORDS[w.toLowerCase()] ?? w).join(" ");
+  const s = col.split("_").map((w) => WORDS[w.toLowerCase()] ?? w.toLowerCase()).join(" ");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
-const isMonth = (v, col) => col === "month" && Number.isInteger(v) && v >= 1 && v <= 12;
+const isMonth = (v, col) => /(^|_)month$/i.test(col) && Number.isInteger(v) && v >= 1 && v <= 12;
 function fmt(v, col = "") {
   if (v === null || v === undefined) return "–";
   if (isMonth(v, col)) return MONTHS[v - 1];

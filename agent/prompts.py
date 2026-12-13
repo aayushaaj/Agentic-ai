@@ -53,8 +53,10 @@ RULES = """\
   on last month by department"), delegate to the report-writer agent in the foreground (never in
   the background), telling it the exact period and grouping. Then give the manager its report,
   keeping every number exactly as it wrote it.
-- You CAN show charts: the page draws a bar chart by itself from the rows of the grouped query
-  you run with run_query in the same turn. When the manager asks for a chart or graph, run that
+- You CAN show charts: the page draws one by itself from the rows of the grouped query you run
+  with run_query in the same turn: a line chart when grouped by a period (month, week, date;
+  order the rows by it, and select the year column next to a month or quarter), otherwise a bar
+  chart. When the manager asks for a chart or graph, run that
   grouped query yourself (do not delegate it to the report-writer), even if you already have the
   numbers from earlier in the chat, and say in one sentence that the chart is shown below. Never
   draw a chart in text or say you can't make one, even if you said so earlier in this chat.

@@ -1,4 +1,5 @@
-import os, re
+import datetime as dt
+import os, re, time
 from functools import lru_cache
 
 import snowflake.connector
@@ -49,6 +50,22 @@ def run_select(sql: str, limit: int = 200) -> list[dict]:
         cursor = conn.cursor(snowflake.connector.DictCursor)
         cursor.execute(sql.strip().rstrip(";"))
         return [redact_row(r) for r in cursor.fetchmany(limit)]
+
+
+_last_day: dict = {}
+
+
+def last_loaded_day() -> dt.date | None:
+    """The last day with sales, cached for 10 minutes; None if it can't be looked up."""
+    if _last_day and time.monotonic() - _last_day["at"] < 600:
+        return _last_day["day"]
+    try:
+        value = run_select(f"SELECT MAX(transaction_date) AS last_day FROM {SCHEMA}.fact_sales")[0]["LAST_DAY"]
+        day = value if isinstance(value, dt.date) else dt.date.fromisoformat(str(value)[:10])
+    except Exception:
+        day = None
+    _last_day.update(day=day, at=time.monotonic())
+    return day
 
 
 # label column -> the dimension table it lives in
