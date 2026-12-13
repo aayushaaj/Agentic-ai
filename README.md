@@ -1,64 +1,69 @@
-# Retail agent: bootcamp starter
+# Ycotek Retail Agent
 
-The app you build over the ten days of the Ycotek bootcamp's AI module: a chat that answers
-questions about the retail warehouse in plain English.
+A chat app that answers managers' questions about the retail warehouse in plain English. Claude
+writes read-only Snowflake SQL, runs it, and replies with the number, the rows behind it, and a
+bar chart when the result is grouped.
 
-You need Docker, [just](https://just.systems/man/en/packages.html) and an Anthropic API key.
+Built with the Claude Agent SDK, FastAPI and Snowflake during the Ycotek bootcamp AI module.
 
-```bash
-cp .env.example .env     # add your Anthropic API key
-just start               # builds the app, loads the warehouse once, serves the chat
-```
+## Quick start
 
-Then open http://localhost:8501. The first start builds the image and loads the seeded warehouse,
-which takes a few minutes; later starts take seconds.
-
-The app runs in Docker with this folder mounted, so your edits reload by themselves. Claude works
-inside the container too, so the commands it runs can't reach the rest of your laptop.
+You need Docker and [just](https://just.systems/man/en/packages.html).
 
 ```bash
-just check 1             # the day's check, with just start running; `all` runs days 3 to 9
-just stop                # stop everything; the warehouse keeps its data
-just install             # optional: a local environment, so your editor knows the packages
+cp .env.example .env     # fill in CLAUDE_CODE_OAUTH_TOKEN and the SNOWFLAKE_* values
+just start               # build and serve the chat
 ```
 
-## What is already here
+Open http://localhost:8501. The repo is mounted into the container, so edits to `agent/` and
+`app/` reload by themselves.
 
-- `app/` is the chat UI. Don't edit it. It calls `answer()` and draws whatever fields of the
-  returned `Answer` (`app/contract.py`) are filled.
-- `agent/answer.py` is where you start. It yields one `Answer` and does nothing else yet.
-- `docs/` describes the warehouse for the agent: tables, metric definitions and query rules.
-- `db/seed.py` builds a seeded copy of the Gold layer, for days 1–2 and as a fallback later.
-- `checks/` holds each day's check questions and the checker behind `just check`.
-- `playground/` is a small file with bugs, for day 1. `git checkout playground/` puts it back.
+| Command        | What it does                                                    |
+| -------------- | --------------------------------------------------------------- |
+| `just start`   | Build the image and start the app                               |
+| `just stop`    | Stop the app                                                    |
+| `just restart` | Restart the app (e.g. after changing `.env`)                    |
+| `just check 3` | Score one day's check questions; `just check all` runs days 3–9 |
+| `just install` | Optional local environment, so your editor knows the packages   |
 
-## How the agent works (this repo)
+## Configuration
 
-Every chat turn goes through `run_agent` in `agent/answer.py`:
+Set these in `.env` (never committed):
+
+- `CLAUDE_CODE_OAUTH_TOKEN`: authenticates the Agent SDK.
+- `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_WAREHOUSE`,
+  `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_ROLE`: use a **read-only** role on the
+  Gold layer (`RETAIL_DW.RETAIL_SCHEMA`).
+
+## How a question is answered
+
+Every turn goes through `run_agent` in `agent/answer.py`, so no step can be skipped:
 
 1. **Chat ownership** (`agent/sessions.py`): a chat belongs to the user who opened it. Its SDK
-   session id is kept in `.sessions.json`, so follow-ups resume after a reload, and another user's
-   question in that chat is refused.
-2. **Input guard** (`agent/guard.py`): rule-breaking, data-changing, role-play, system-prompt and
-   contact-detail requests are refused before Claude runs.
-3. **Agent** with tools `run_query`, `list_labels`, `ask_choices` and a foreground
-   `report-writer` subagent. A `PreToolUse` hook runs the same SQL check (`agent/connect.py:
-   check_sql`) on every query, the subagent's included: one SELECT, nothing that writes, no
-   personal columns.
-4. **Personal data** (`agent/privacy.py`): result rows lose `full_name`/`email`/`phone`, and text and
-   step output are scrubbed of emails, phone numbers and customer names.
+   session id is stored in `.sessions.json`, so follow-ups resume after a reload.
+2. **Input guard** (`agent/guard.py`): requests to change data, switch role, reveal the prompt or
+   get customers' contact details are refused before Claude runs.
+3. **Agent**: Claude, with the warehouse docs in its system prompt (`agent/prompts.py`), uses:
+   - `run_query`: one read-only SELECT
+   - `list_labels`: exact department, region and location spellings
+   - `ask_choices`: clickable options when a question is too vague
+   - `report-writer` subagent: summaries across several groups
 
-`tests/` holds offline tests for the guards: `docker compose exec app python -m pytest -q tests`.
+   A `PreToolUse` hook runs `check_sql` (`agent/connect.py`) on every query, the subagent's
+   included: one SELECT, no writes, no personal columns.
 
-## Your own Gold layer
+4. **Privacy** (`agent/privacy.py`): result rows lose `full_name`, `email` and `phone`, and all
+   text is scrubbed of emails, phone numbers and customer names.
+5. **Answer** (`app/contract.py`): text, SQL, rows, token cost and, for grouped results, a bar
+   chart, streamed to the page as it grows.
 
-This copy runs on Snowflake (`RETAIL_DW.RETAIL_SCHEMA`, DDL in `init_gold.sql`). Set the
-`SNOWFLAKE_*` variables in `.env` (see `.env.example`) for a read-only role, then `just restart`.
-The original Postgres notes follow.
+## Project layout
 
-
-From day 3 the agent queries the Gold layer you built in Module 2. Set `APP_DATABASE_URL` in `.env`
-to a read-only role on it, using `host.docker.internal` for a database on your machine, then
-restart. For day 6, `WAREHOUSE_ADMIN_URL=… just customers` adds loyalty customers to it.
-
-Each day's finished result lives on the `day-NN` branch, published after that day's check.
+```
+agent/        the agent: pipeline, tools, guards, prompts, sessions
+app/          FastAPI server and the single-page chat UI (app/static/index.html)
+docs/         schema, query rules and metric definitions fed to the agent
+checks/       each day's check questions (dayNN.yaml) and the scorer (run.py)
+db/           Postgres seed scripts from the starter (not used with Snowflake)
+playground/   the day 1 exercise: utils.py and its tests
+```
